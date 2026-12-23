@@ -19,7 +19,7 @@ all: build
 
 build: $(APK)
 
-$(APK): AndroidManifest.xml src/com/benfreedomwalker/msm8916sms/SmsReceiver.java
+$(APK): AndroidManifest.xml src/com/benfreedomwalker/msm8916sms/SmsReceiver.java src/com/benfreedomwalker/msm8916sms/MainActivity.java
 	@test -f "$(ANDROID_JAR)" || { echo "Missing $(ANDROID_JAR)"; exit 1; }
 	@test -x "$(AAPT)" || { echo "Missing Android build-tools $(BUILD_TOOLS)"; exit 1; }
 	mkdir -p build/classes build/dex
@@ -38,6 +38,7 @@ $(APK): AndroidManifest.xml src/com/benfreedomwalker/msm8916sms/SmsReceiver.java
 
 install: build
 	adb install -r "$(APK)"
+	adb shell am start -n $(PACKAGE)/.MainActivity
 
 logcat:
 	adb logcat -v time -s MSM8916SMS:I '*:S'

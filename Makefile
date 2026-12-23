@@ -24,7 +24,7 @@ $(APK): AndroidManifest.xml src/com/benfreedomwalker/msm8916sms/SmsReceiver.java
 	@test -x "$(AAPT)" || { echo "Missing Android build-tools $(BUILD_TOOLS)"; exit 1; }
 	mkdir -p build/classes build/dex
 	$(AAPT) package -f -M AndroidManifest.xml -I "$(ANDROID_JAR)" -F build/unsigned.apk
-	javac -source 8 -target 8 -bootclasspath "$(ANDROID_JAR)" -d build/classes src/com/benfreedomwalker/msm8916sms/SmsReceiver.java
+	javac -source 8 -target 8 -bootclasspath "$(ANDROID_JAR)" -d build/classes src/com/benfreedomwalker/msm8916sms/SmsReceiver.java src/com/benfreedomwalker/msm8916sms/MainActivity.java
 	$(D8) --min-api 19 --output build/dex build/classes
 	cd build/dex && zip -q ../unsigned.apk classes.dex
 	@if [ ! -f "$(KEYSTORE)" ]; then \

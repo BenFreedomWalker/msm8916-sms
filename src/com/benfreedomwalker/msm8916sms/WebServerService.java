@@ -228,7 +228,7 @@ public final class WebServerService extends Service {
       + "let q=$('search').value.toLowerCase();threads=threads.filter(t=>(t.number+' '+t.messages.map(m=>m.body).join(' ')).toLowerCase().includes(q));let s=$('sort').value;"
       + "threads.sort((a,b)=>s==='name'?a.number.localeCompare(b.number):(s==='old'?a.last-b.last:b.last-a.last));"
       + "$('threadlist').innerHTML=threads.map(t=>{let m=t.messages[t.messages.length-1];return '<div class=\"thread '+(selected===t.number?'active':'')+'\" onclick=\"openThread(\''+esc(t.number).replace(/'/g,'&#39;')+'\')\"><strong>'+esc(t.number)+'</strong><div class=\"preview\">'+(m.type===2?'You: ':'')+esc(m.body)+'</div><div class=\"preview\">'+new Date(t.last).toLocaleString()+'</div></div>'}).join('')||'<div class=\"empty\">No conversations found.</div>';}"
-      + "function renderChat(){let t=threads.find(x=>x.number===selected)||all.filter(m=>m.sender===selected).length?null:null;"
+      + "function renderChat(){"
       + "let msgs=all.filter(m=>m.sender===selected).sort((a,b)=>a.received-b.received);$('title').textContent=selected||'Choose a conversation';$('text').disabled=!selected;$('send').disabled=!selected;"
       + "$('messages').className='';$('messages').innerHTML=msgs.map(m=>'<div class=\"bubble '+(m.type===2?'out':'')+'\">'+esc(m.body)+'<span class=\"time\">'+new Date(m.received).toLocaleString()+'</span></div>').join('')||'<div class=\"empty\">No messages in this conversation yet. Send the first one.</div>';$('messages').scrollTop=$('messages').scrollHeight;}"
       + "function openThread(n){selected=n;group();renderChat()}function startNew(){let n=$('number').value.trim();if(!n)return;selected=n;$('number').value='';group();renderChat()}"

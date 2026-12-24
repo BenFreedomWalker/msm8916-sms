@@ -114,7 +114,7 @@ public final class WebServerService extends Service {
       + "</style></head><body><header><h1>SMS Inbox</h1><div id='status'>Connecting…</div><main id='messages'></main></header>"
       + "<script>async function refresh(){try{let r=await fetch('/api/messages',{cache:'no-store'});let a=await r.json();"
       + "document.getElementById('status').textContent=a.length+' messages · refreshes every 3 seconds';"
-      + "document.getElementById('messages').innerHTML=a.map(m=>'<article><b>'+esc(m.sender)+'</b><small style=\\"float:right;color:#667085\\">'+new Date(m.received).toLocaleString()+'</small><div style=\\"white-space:pre-wrap;margin-top:9px\\">'+esc(m.body)+'</div></article>').join('')||'<p>No messages received yet.</p>';";
+      + "document.getElementById('messages').innerHTML=a.map(m=>'<article><b>'+esc(m.sender)+'</b><small>'+new Date(m.received).toLocaleString()+'</small><div>'+esc(m.body)+'</div></article>').join('')||'<p>No messages received yet.</p>'"
       + "}catch(e){document.getElementById('status').textContent='Connection error: '+e}}function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}refresh();setInterval(refresh,3000);</script></body></html>";
 
     @Override public void onDestroy() {

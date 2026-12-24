@@ -10,14 +10,19 @@ import org.json.JSONObject;
 
 public final class SmsStore extends SQLiteOpenHelper {
     public SmsStore(Context context) {
-        super(context, "messages.db", null, 1);
+        super(context, "messages.db", null, 2);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE messages (_id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, received INTEGER, body TEXT)");
+        db.execSQL("CREATE TABLE messages (_id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, received INTEGER, body TEXT, provider_id INTEGER UNIQUE)");
     }
 
-    @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) { }
+    @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN provider_id INTEGER");
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS messages_provider_id ON messages(provider_id)");
+        }
+    }
 
     public long insert(String sender, long received, String body) {
         ContentValues values = new ContentValues();
@@ -25,6 +30,16 @@ public final class SmsStore extends SQLiteOpenHelper {
         values.put("received", received);
         values.put("body", body);
         return getWritableDatabase().insert("messages", null, values);
+    }
+
+    public long insertProviderMessage(long providerId, String sender, long received, String body) {
+        ContentValues values = new ContentValues();
+        values.put("provider_id", providerId);
+        values.put("sender", sender);
+        values.put("received", received);
+        values.put("body", body);
+        return getWritableDatabase().insertWithOnConflict(
+            "messages", null, values, SQLiteDatabase.CONFLICT_IGNORE);
     }
 
     public JSONArray list() throws Exception {

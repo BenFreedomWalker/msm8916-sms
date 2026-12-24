@@ -5,9 +5,10 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.IBinder;
+import android.telephony.SmsManager;
 import android.util.Log;
+import org.json.JSONObject;
 import java.io.BufferedReader;
-import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.ServerSocket;
@@ -111,32 +112,74 @@ public final class WebServerService extends Service {
 
     private void handle(Socket socket) {
         try {
-            socket.setSoTimeout(5000);
+            socket.setSoTimeout(10000);
             BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), "UTF-8"));
             String request = in.readLine();
             if (request == null) return;
             String[] bits = request.split(" ");
+            String method = bits.length > 0 ? bits[0] : "GET";
             String path = bits.length > 1 ? bits[1] : "/";
+            int contentLength = 0;
+            String header;
+            while ((header = in.readLine()) != null && header.length() > 0) {
+                if (header.toLowerCase().startsWith("content-length:"))
+                    contentLength = Integer.parseInt(header.substring(header.indexOf(':') + 1).trim());
+            }
+            String requestBody = "";
+            if ("POST".equals(method) && contentLength > 0) {
+                char[] chars = new char[contentLength];
+                int offset = 0;
+                while (offset < contentLength) {
+                    int n = in.read(chars, offset, contentLength - offset);
+                    if (n < 0) break;
+                    offset += n;
+                }
+                requestBody = new String(chars, 0, offset);
+            }
+
             String body;
-            String type;
-            if ("/api/messages".equals(path)) {
-                body = new SmsStore(this).list().toString();
-                type = "application/json; charset=utf-8";
+            String type = "application/json; charset=utf-8";
+            int status = 200;
+            if ("/api/messages".equals(path) && "GET".equals(method)) {
+                SmsStore store = new SmsStore(this);
+                try { body = store.list().toString(); } finally { store.close(); }
+            } else if ("/api/send".equals(path) && "POST".equals(method)) {
+                try {
+                    JSONObject data = new JSONObject(requestBody);
+                    String number = data.optString("number", "").trim();
+                    String message = data.optString("message", "").trim();
+                    if (number.length() == 0 || message.length() == 0)
+                        throw new IllegalArgumentException("Enter a phone number and message.");
+                    SmsManager manager = SmsManager.getDefault();
+                    java.util.ArrayList<String> parts = manager.divideMessage(message);
+                    manager.sendMultipartTextMessage(number, null, parts, null, null);
+                    SmsStore store = new SmsStore(this);
+                    try { store.insertOutgoing(number, System.currentTimeMillis(), message); }
+                    finally { store.close(); }
+                    body = new JSONObject().put("ok", true).toString();
+                    Log.i(TAG, "SMS_SEND submitted to " + number);
+                } catch (Exception e) {
+                    status = 400;
+                    body = new JSONObject().put("ok", false).put("error",
+                        e.getMessage() == null ? "Could not send SMS" : e.getMessage()).toString();
+                    Log.e(TAG, "SMS_SEND failed", e);
+                }
             } else if ("/".equals(path) || "/index.html".equals(path)) {
                 body = PAGE;
                 type = "text/html; charset=utf-8";
             } else {
-                body = "Not found";
-                type = "text/plain; charset=utf-8";
+                status = 404;
+                body = "{\"error\":\"Not found\"}";
             }
             byte[] data = body.getBytes("UTF-8");
             OutputStream out = socket.getOutputStream();
-            String header = "HTTP/1.1 " + ("/".equals(path) || "/index.html".equals(path) || "/api/messages".equals(path) ? "200 OK" : "404 Not Found") + "\r\n"
+            String reason = status == 200 ? "OK" : (status == 400 ? "Bad Request" : "Not Found");
+            String response = "HTTP/1.1 " + status + " " + reason + "\r\n"
                 + "Content-Type: " + type + "\r\n"
                 + "Content-Length: " + data.length + "\r\n"
                 + "Connection: close\r\n"
                 + "Cache-Control: no-store\r\n\r\n";
-            out.write(header.getBytes("UTF-8"));
+            out.write(response.getBytes("UTF-8"));
             out.write(data);
             out.flush();
         } catch (Exception e) {
@@ -147,17 +190,43 @@ public final class WebServerService extends Service {
     }
 
     private static final String PAGE =
-        "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
-      + "<meta charset='utf-8'><title>Web SMS</title><style>"
-      + "body{font:16px Arial,sans-serif;background:#f2f4f7;color:#17202a;margin:0;padding:18px}"
-      + "header{max-width:850px;margin:auto}h1{font-size:25px}#status{color:#667085;font-size:13px}"
-      + "article{background:white;border:1px solid #e1e5eb;border-radius:8px;padding:14px;margin:12px 0;max-width:850px}"
-      + ".sender{font-weight:bold}.date{float:right;color:#667085;font-size:12px}.body{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:9px}"
-      + "</style></head><body><header><h1>SMS Inbox</h1><div id='status'>Connecting…</div><main id='messages'></main></header>"
-      + "<script>async function refresh(){try{let r=await fetch('/api/messages',{cache:'no-store'});let a=await r.json();"
-      + "document.getElementById('status').textContent=a.length+' messages · refreshes every 3 seconds';"
-      + "document.getElementById('messages').innerHTML=a.map(m=>'<article><b>'+esc(m.sender)+'</b><small>'+new Date(m.received).toLocaleString()+'</small><div>'+esc(m.body)+'</div></article>').join('')||'<p>No messages received yet.</p>'"
-      + "}catch(e){document.getElementById('status').textContent='Connection error: '+e}}function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}refresh();setInterval(refresh,3000);</script></body></html>";
+        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+      + "<title>SMS Messenger</title><style>"
+      + "*{box-sizing:border-box}body{margin:0;font:15px Arial,sans-serif;background:#eef1f5;color:#182230}"
+      + ".app{height:100vh;max-width:1100px;margin:auto;background:#fff;display:flex;flex-direction:column}"
+      + "header{padding:16px 18px;background:#1769aa;color:#fff}header h1{font-size:21px;margin:0}"
+      + ".toolbar{padding:10px;display:flex;gap:8px;border-bottom:1px solid #e4e8ee}"
+      + "input,textarea,button{font:inherit;border:1px solid #ccd3dc;border-radius:7px;padding:10px}"
+      + "input{min-width:0;flex:1}.layout{display:flex;min-height:0;flex:1}"
+      + "#threads{width:36%;min-width:230px;border-right:1px solid #e4e8ee;overflow:auto}"
+      + ".thread{padding:13px;border-bottom:1px solid #edf0f3;cursor:pointer}.thread.active{background:#e8f2fc}"
+      + ".thread strong{display:block}.preview{font-size:13px;color:#667085;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:5px}"
+      + "#chat{flex:1;display:flex;flex-direction:column;min-width:0}#title{padding:13px;border-bottom:1px solid #e4e8ee;font-weight:bold}"
+      + "#messages{flex:1;overflow:auto;padding:14px;background:#f7f9fb}.bubble{max-width:82%;padding:10px 12px;border-radius:12px;margin:7px 0;white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;border:1px solid #e4e8ee}"
+      + ".out{margin-left:auto;background:#d9f3df;border-color:#c5e8ce}.time{display:block;font-size:11px;color:#697586;margin-top:5px;text-align:right}"
+      + "#composer{display:flex;gap:8px;padding:10px;border-top:1px solid #e4e8ee}#text{flex:1;resize:none;min-height:42px;max-height:120px}"
+      + "button{background:#1769aa;color:#fff;border:0;cursor:pointer}button:disabled{opacity:.5}"
+      + ".empty{padding:22px;color:#697586;text-align:center}.newrow{display:flex;gap:7px;padding:9px;border-bottom:1px solid #eee}"
+      + "@media(max-width:620px){#threads{width:40%;min-width:125px}.thread{padding:10px}header{padding:12px}.toolbar{padding:7px}#messages{padding:8px}}"
+      + "</style></head><body><div class='app'><header><h1>SMS Messenger</h1></header>"
+      + "<div class='toolbar'><input id='search' placeholder='Search messages or numbers…'><select id='sort'><option value='recent'>Latest activity</option><option value='old'>Oldest activity</option><option value='name'>Name / number</option></select></div>"
+      + "<div class='layout'><aside id='threads'><div class='newrow'><input id='number' placeholder='Phone number'><button onclick='startNew()'>New</button></div><div id='threadlist'></div></aside>"
+      + "<section id='chat'><div id='title'>Choose a conversation</div><div id='messages' class='empty'>Select a sender or start a new conversation.</div>"
+      + "<form id='composer'><textarea id='text' placeholder='Write a message…' disabled></textarea><button id='send' disabled>Send</button></form></section></div></div>"
+      + "<script>let all=[],selected=null,threads=[];const $=id=>document.getElementById(id);"
+      + "function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;')}"
+      + "function group(){let map={};all.forEach(m=>{let k=m.sender||'Unknown';(map[k]||(map[k]=[])).push(m)});threads=Object.keys(map).map(k=>({number:k,messages:map[k].sort((a,b)=>a.received-b.received),last:Math.max.apply(null,map[k].map(x=>x.received))}));"
+      + "let q=$('search').value.toLowerCase();threads=threads.filter(t=>(t.number+' '+t.messages.map(m=>m.body).join(' ')).toLowerCase().includes(q));let s=$('sort').value;"
+      + "threads.sort((a,b)=>s==='name'?a.number.localeCompare(b.number):(s==='old'?a.last-b.last:b.last-a.last));"
+      + "$('threadlist').innerHTML=threads.map(t=>{let m=t.messages[t.messages.length-1];return '<div class=\"thread '+(selected===t.number?'active':'')+'\" onclick=\"openThread(\''+esc(t.number).replace(/'/g,'&#39;')+'\')\"><strong>'+esc(t.number)+'</strong><div class=\"preview\">'+(m.type===2?'You: ':'')+esc(m.body)+'</div><div class=\"preview\">'+new Date(t.last).toLocaleString()+'</div></div>'}).join('')||'<div class=\"empty\">No conversations found.</div>';}"
+      + "function renderChat(){let t=threads.find(x=>x.number===selected)||all.filter(m=>m.sender===selected).length?null:null;"
+      + "let msgs=all.filter(m=>m.sender===selected).sort((a,b)=>a.received-b.received);$('title').textContent=selected||'Choose a conversation';$('text').disabled=!selected;$('send').disabled=!selected;"
+      + "$('messages').className='';$('messages').innerHTML=msgs.map(m=>'<div class=\"bubble '+(m.type===2?'out':'')+'\">'+esc(m.body)+'<span class=\"time\">'+new Date(m.received).toLocaleString()+'</span></div>').join('')||'<div class=\"empty\">No messages in this conversation yet. Send the first one.</div>';$('messages').scrollTop=$('messages').scrollHeight;}"
+      + "function openThread(n){selected=n;group();renderChat()}function startNew(){let n=$('number').value.trim();if(!n)return;selected=n;$('number').value='';group();renderChat()}"
+      + "async function refresh(){try{let r=await fetch('/api/messages',{cache:'no-store'});all=await r.json();group();if(selected)renderChat()}catch(e){$('title').textContent='Connection error: '+e}}"
+      + "$('search').addEventListener('input',group);$('sort').addEventListener('change',group);"
+      + "$('composer').addEventListener('submit',async e=>{e.preventDefault();let message=$('text').value.trim();if(!selected||!message)return;$('send').disabled=true;try{let r=await fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({number:selected,message})});let d=await r.json();if(!r.ok)throw Error(d.error||'Send failed');$('text').value='';await refresh()}catch(err){alert(err.message)}finally{$('send').disabled=!selected}});"
+      + "refresh();setInterval(refresh,3000);</script></body></html>";
 
     @Override public void onDestroy() {
         running = false;

@@ -8,8 +8,8 @@ import android.os.IBinder;
 import android.telephony.SmsManager;
 import android.util.Log;
 import org.json.JSONObject;
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
+import java.io.InputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -113,29 +113,38 @@ public final class WebServerService extends Service {
     private void handle(Socket socket) {
         try {
             socket.setSoTimeout(10000);
-            BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), "UTF-8"));
-            String request = in.readLine();
-            if (request == null) return;
-            String[] bits = request.split(" ");
+            InputStream in = socket.getInputStream();
+            ByteArrayOutputStream headerBytes = new ByteArrayOutputStream();
+            int state = 0, value;
+            while ((value = in.read()) != -1) {
+                headerBytes.write(value);
+                if ((state == 0 && value == 13) || (state == 2 && value == 13)) state++;
+                else if ((state == 1 && value == 10) || (state == 3 && value == 10)) state++;
+                else state = value == 13 ? 1 : 0;
+                if (state == 4) break;
+                if (headerBytes.size() > 16384) throw new Exception("HTTP headers too large");
+            }
+            if (value == -1) return;
+            String headers = new String(headerBytes.toByteArray(), "UTF-8");
+            String[] lines = headers.split("\\r\\n");
+            if (lines.length == 0) return;
+            String[] bits = lines[0].split(" ");
             String method = bits.length > 0 ? bits[0] : "GET";
             String path = bits.length > 1 ? bits[1] : "/";
             int contentLength = 0;
-            String header;
-            while ((header = in.readLine()) != null && header.length() > 0) {
-                if (header.toLowerCase().startsWith("content-length:"))
-                    contentLength = Integer.parseInt(header.substring(header.indexOf(':') + 1).trim());
+            for (int i = 1; i < lines.length; i++) {
+                if (lines[i].toLowerCase().startsWith("content-length:"))
+                    contentLength = Integer.parseInt(lines[i].substring(lines[i].indexOf(':') + 1).trim());
             }
-            String requestBody = "";
-            if ("POST".equals(method) && contentLength > 0) {
-                char[] chars = new char[contentLength];
-                int offset = 0;
-                while (offset < contentLength) {
-                    int n = in.read(chars, offset, contentLength - offset);
-                    if (n < 0) break;
-                    offset += n;
-                }
-                requestBody = new String(chars, 0, offset);
+            if (contentLength < 0 || contentLength > 65536) throw new Exception("Invalid request size");
+            byte[] requestData = new byte[contentLength];
+            int offset = 0;
+            while (offset < contentLength) {
+                int n = in.read(requestData, offset, contentLength - offset);
+                if (n < 0) break;
+                offset += n;
             }
+            String requestBody = new String(requestData, 0, offset, "UTF-8");
 
             String body;
             String type = "application/json; charset=utf-8";

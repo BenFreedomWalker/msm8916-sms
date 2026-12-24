@@ -12,19 +12,19 @@ APKSIGNER := $(TOOLS)/apksigner
 PACKAGE := com.benfreedomwalker.msm8916sms
 APK := build/msm8916-sms.apk
 KEYSTORE := build/debug.keystore
+SOURCES := $(wildcard src/com/benfreedomwalker/msm8916sms/*.java)
 
 .PHONY: all build install logcat clean
 
 all: build
-
 build: $(APK)
 
-$(APK): AndroidManifest.xml src/com/benfreedomwalker/msm8916sms/SmsReceiver.java src/com/benfreedomwalker/msm8916sms/MainActivity.java
+$(APK): AndroidManifest.xml $(SOURCES)
 	@test -f "$(ANDROID_JAR)" || { echo "Missing $(ANDROID_JAR)"; exit 1; }
 	@test -x "$(AAPT)" || { echo "Missing Android build-tools $(BUILD_TOOLS)"; exit 1; }
 	mkdir -p build/classes build/dex
 	$(AAPT) package -f -M AndroidManifest.xml -I "$(ANDROID_JAR)" -F build/unsigned.apk
-	javac -source 8 -target 8 -bootclasspath "$(ANDROID_JAR)" -d build/classes src/com/benfreedomwalker/msm8916sms/SmsReceiver.java src/com/benfreedomwalker/msm8916sms/MainActivity.java
+	javac -source 8 -target 8 -bootclasspath "$(ANDROID_JAR)" -d build/classes $(SOURCES)
 	jar cf build/classes.jar -C build/classes .
 	$(D8) --min-api 19 --output build/dex build/classes.jar
 	cd build/dex && zip -q ../unsigned.apk classes.dex

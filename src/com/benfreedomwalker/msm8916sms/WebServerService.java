@@ -3,6 +3,7 @@ package com.benfreedomwalker.msm8916sms;
 import android.app.Service;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.ContentUris;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.IBinder;
@@ -153,6 +154,32 @@ public final class WebServerService extends Service {
             if ("/api/messages".equals(path) && "GET".equals(method)) {
                 SmsStore store = new SmsStore(this);
                 try { body = store.list().toString(); } finally { store.close(); }
+            } else if ("/api/delete".equals(path) && "POST".equals(method)) {
+                try {
+                    JSONObject request = new JSONObject(requestBody);
+                    org.json.JSONArray idsJson = request.optJSONArray("ids");
+                    if (idsJson == null || idsJson.length() == 0) throw new IllegalArgumentException("Select at least one message.");
+                    long[] ids = new long[idsJson.length()];
+                    SmsStore store = new SmsStore(this);
+                    try {
+                        for (int i = 0; i < ids.length; i++) {
+                            ids[i] = idsJson.getLong(i);
+                            long providerId = store.getProviderId(ids[i]);
+                            if (providerId >= 0) {
+                                int removed = getContentResolver().delete(
+                                    ContentUris.withAppendedId(Uri.parse("content://sms"), providerId), null, null);
+                                if (removed == 0) throw new SecurityException("The modem did not allow deleting SMS " + providerId + ". The app may need to be the default SMS app.");
+                            }
+                        }
+                        store.deleteLocal(ids);
+                    } finally { store.close(); }
+                    body = new JSONObject().put("ok", true).put("deleted", ids.length).toString();
+                    Log.i(TAG, "SMS_DELETE count=" + ids.length);
+                } catch (Exception e) {
+                    status = 400;
+                    body = new JSONObject().put("ok", false).put("error", e.getMessage() == null ? "Could not delete messages" : e.getMessage()).toString();
+                    Log.e(TAG, "SMS_DELETE failed", e);
+                }
             } else if ("/api/send".equals(path) && "POST".equals(method)) {
                 try {
                     JSONObject data = new JSONObject(requestBody);
@@ -231,7 +258,7 @@ public final class WebServerService extends Service {
       + "input{min-width:0;flex:1}.layout{display:flex;min-height:0;flex:1}"
       + "#threads{width:36%;min-width:230px;border-right:1px solid #e4e8ee;overflow:auto}"
       + ".thread{padding:13px;border-bottom:1px solid #edf0f3;cursor:pointer}.thread.active{background:#e8f2fc}"
-      + ".thread strong{display:block}.preview{font-size:13px;color:#667085;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:5px}"
+      + ".thread strong{display:block}.preview{font-size:13px;color:#667085;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:5px}.manage{display:flex;gap:5px;padding:8px;flex-wrap:wrap}.manage button{font-size:12px;padding:7px}.pick{float:right}.bubble{position:relative}.bubble input{width:auto;flex:none;margin-right:6px}"
       + "#chat{flex:1;display:flex;flex-direction:column;min-width:0}#title{padding:13px;border-bottom:1px solid #e4e8ee;font-weight:bold}"
       + "#messages{flex:1;overflow:auto;padding:14px;background:#f7f9fb}.bubble{max-width:82%;padding:10px 12px;border-radius:12px;margin:7px 0;white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;border:1px solid #e4e8ee}"
       + ".out{margin-left:auto;background:#d9f3df;border-color:#c5e8ce}.time{display:block;font-size:11px;color:#697586;margin-top:5px;text-align:right}.delivery{font-weight:bold;margin-left:5px}"
@@ -241,19 +268,19 @@ public final class WebServerService extends Service {
       + "@media(max-width:620px){#threads{width:40%;min-width:125px}.thread{padding:10px}header{padding:12px}.toolbar{padding:7px}#messages{padding:8px}}"
       + "</style></head><body><div class='app'><header><h1>SMS Messenger</h1></header>"
       + "<div id='status' style='padding:6px 12px;color:#667085;font-size:12px'>Loading messages…</div><div class='toolbar'><input id='search' placeholder='Search messages or numbers…'><select id='sort'><option value='recent'>Latest activity</option><option value='old'>Oldest activity</option><option value='name'>Name / number</option></select></div>"
-      + "<div class='layout'><aside id='threads'><div class='newrow'><input id='number' placeholder='Phone number'><button onclick='startNew()'>New</button></div><div id='threadlist'></div></aside>"
-      + "<section id='chat'><div id='title'>Choose a conversation</div><div id='messages' class='empty'>Select a sender or start a new conversation.</div>"
+      + "<div class='layout'><aside id='threads'><div class='newrow'><input id='number' placeholder='Phone number'><button onclick='startNew()'>New</button></div><div class='manage'><button onclick='selectAllThreads()'>Select all chats</button><button onclick='deleteSelectedThreads()'>Delete chats</button></div><div id='threadlist'></div></aside>"
+      + "<section id='chat'><div id='title'>Choose a conversation</div><div class='manage'><button onclick='selectAllMessages()'>Select all messages</button><button onclick='deleteSelectedMessages()'>Delete selected</button><button onclick='deleteConversation()'>Delete conversation</button></div><div id='messages' class='empty'>Select a sender or start a new conversation.</div>"
       + "<form id='composer'><textarea id='text' placeholder='Write a message…' disabled></textarea><button id='send' disabled>Send</button></form></section></div></div>"
-      + "<script>let all=[],selected=null,threads=[];const $=id=>document.getElementById(id);"
+      + "<script>let all=[],selected=null,threads=[],selectedThreads=[];const $=id=>document.getElementById(id);"
       + "function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;')}"
       + "function group(){let map=Object.create(null);all.forEach(m=>{let k=String(m.sender||'Unknown');(map[k]||(map[k]=[])).push(m)});threads=Object.keys(map).map(k=>({number:k,messages:map[k].sort((a,b)=>Number(a.received)-Number(b.received)),last:Math.max.apply(null,map[k].map(x=>Number(x.received)||0))}));"
       + "let q=$('search').value.toLowerCase();threads=threads.filter(t=>(t.number+' '+t.messages.map(m=>String(m.body||'')).join(' ')).toLowerCase().indexOf(q)!==-1);let s=$('sort').value;"
       + "threads.sort((a,b)=>s==='name'?a.number.toLowerCase().localeCompare(b.number.toLowerCase()):(s==='old'?a.last-b.last:b.last-a.last));"
-      + "let list=$('threadlist');list.innerHTML='';threads.forEach(t=>{let m=t.messages[t.messages.length-1],item=document.createElement('div');item.className='thread'+(selected===t.number?' active':'');item.onclick=()=>openThread(t.number);let name=document.createElement('strong');name.textContent=t.number;let preview=document.createElement('div');preview.className='preview';preview.textContent=(Number(m.type)===2?'You: ':'')+String(m.body||'');let date=document.createElement('div');date.className='preview';date.textContent=new Date(t.last).toLocaleString();item.appendChild(name);item.appendChild(preview);item.appendChild(date);list.appendChild(item)});if(!threads.length)list.innerHTML='<div class=\\\"empty\\\">No conversations found.</div>'; $('status').textContent=all.length+' messages · '+Object.keys(map).length+' conversations';}"
+      + "let list=$('threadlist');list.innerHTML='';threads.forEach(t=>{let m=t.messages[t.messages.length-1],item=document.createElement('div');item.className='thread'+(selected===t.number?' active':'');let pick=document.createElement('input');pick.type='checkbox';pick.className='pick';pick.checked=selectedThreads.indexOf(t.number)!==-1;pick.onclick=e=>{e.stopPropagation();if(pick.checked)selectedThreads.push(t.number);else selectedThreads=selectedThreads.filter(x=>x!==t.number)};item.appendChild(pick);item.onclick=()=>openThread(t.number);let name=document.createElement('strong');name.textContent=t.number;let preview=document.createElement('div');preview.className='preview';preview.textContent=(Number(m.type)===2?'You: ':'')+String(m.body||'');let date=document.createElement('div');date.className='preview';date.textContent=new Date(t.last).toLocaleString();item.appendChild(name);item.appendChild(preview);item.appendChild(date);list.appendChild(item)});if(!threads.length)list.innerHTML='<div class=\\\"empty\\\">No conversations found.</div>'; $('status').textContent=all.length+' messages · '+Object.keys(map).length+' conversations';}"
       + "function renderChat(forceBottom){let box=$('messages'),oldTop=box.scrollTop,wasAtBottom=box.scrollHeight-box.scrollTop-box.clientHeight<40;"
       + "let msgs=all.filter(m=>m.sender===selected).sort((a,b)=>a.received-b.received);$('title').textContent=selected||'Choose a conversation';$('text').disabled=!selected;$('send').disabled=!selected;"
       + "box.className='';box.innerHTML=msgs.map(m=>'<div class=\"bubble '+(m.type===2?'out':'')+'\">'+esc(m.body)+'<span class=\"time\">'+new Date(m.received).toLocaleString()+(m.type===2?'<span class=\\\"delivery\\\">'+esc(m.status||'sending')+'</span>':'')+'</span></div>').join('')||'<div class=\"empty\">No messages in this conversation yet. Send the first one.</div>';box.scrollTop=(forceBottom||wasAtBottom)?box.scrollHeight:oldTop;}"
-      + "function openThread(n){selected=n;group();renderChat(true)}function startNew(){let n=$('number').value.trim();if(!n)return;selected=n;$('number').value='';group();renderChat()}"
+      + "function openThread(n){selected=n;group();renderChat(true)}function selectAllMessages(){document.querySelectorAll('.message-pick').forEach(x=>x.checked=true)}function selectedMessageIds(){return Array.prototype.slice.call(document.querySelectorAll('.message-pick:checked')).map(x=>Number(x.value))}async function deleteIds(ids){if(!ids.length)return alert('Select at least one message.');if(!confirm('Permanently delete '+ids.length+' message(s) from the modem and messenger?'))return;try{let r=await fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids})});let d=await r.json();if(!r.ok)throw Error(d.error||'Delete failed');await refresh()}catch(e){alert(e.message)}}function deleteSelectedMessages(){deleteIds(selectedMessageIds())}function deleteConversation(){if(!selected)return;deleteIds(all.filter(m=>m.sender===selected).map(m=>m.id))}function selectAllThreads(){selectedThreads=threads.map(t=>t.number);group()}function deleteSelectedThreads(){deleteIds(all.filter(m=>selectedThreads.indexOf(m.sender)!==-1).map(m=>m.id));selectedThreads=[]}function startNew(){let n=$('number').value.trim();if(!n)return;selected=n;$('number').value='';group();renderChat()}"
       + "async function refresh(){try{let r=await fetch('/api/messages',{cache:'no-store'});all=await r.json();group();if(selected)renderChat()}catch(e){$('status').textContent='Could not load messages: '+e;$('title').textContent='Connection error: '+e}}"
       + "$('search').addEventListener('input',group);$('sort').addEventListener('change',group);"
       + "$('composer').addEventListener('submit',async e=>{e.preventDefault();let message=$('text').value.trim();if(!selected||!message)return;$('send').disabled=true;try{let r=await fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({number:selected,message})});let d=await r.json();if(!r.ok)throw Error(d.error||'Send failed');$('text').value='';await refresh()}catch(err){alert(err.message)}finally{$('send').disabled=!selected}});"

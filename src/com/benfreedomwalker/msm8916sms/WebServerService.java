@@ -2,6 +2,8 @@ package com.benfreedomwalker.msm8916sms;
 
 import android.app.Service;
 import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.IBinder;
 import android.util.Log;
 import java.io.BufferedReader;
@@ -28,10 +30,50 @@ public final class WebServerService extends Service {
             @Override public void run() { serve(); }
         }, "WebSmsHttp");
         thread.start();
+        Thread poller = new Thread(new Runnable() {
+            @Override public void run() { pollSmsProvider(); }
+        }, "SmsProviderPoller");
+        poller.start();
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         return START_STICKY;
+    }
+
+    private void pollSmsProvider() {
+        final Uri inbox = Uri.parse("content://sms/inbox");
+        while (running) {
+            Cursor cursor = null;
+            try {
+                cursor = getContentResolver().query(inbox,
+                    new String[] { "_id", "address", "date", "body" },
+                    null, null, "date DESC");
+                int imported = 0;
+                if (cursor != null) {
+                    SmsStore store = new SmsStore(this);
+                    while (cursor.moveToNext()) {
+                        long providerId = cursor.getLong(0);
+                        String sender = cursor.isNull(1) ? "" : cursor.getString(1);
+                        long received = cursor.getLong(2);
+                        String body = cursor.isNull(3) ? "" : cursor.getString(3);
+                        if (store.insertProviderMessage(providerId, sender, received, body) != -1)
+                            imported++;
+                    }
+                    store.close();
+                    Log.i(TAG, "SMS_PROVIDER rows=" + cursor.getCount() + " imported=" + imported);
+                } else {
+                    Log.w(TAG, "SMS_PROVIDER query returned null cursor");
+                }
+            } catch (SecurityException e) {
+                Log.e(TAG, "SMS_PROVIDER permission denied; READ_SMS is required", e);
+            } catch (Exception e) {
+                Log.e(TAG, "SMS_PROVIDER query failed", e);
+            } finally {
+                if (cursor != null) cursor.close();
+            }
+            try { Thread.sleep(3000); }
+            catch (InterruptedException e) { return; }
+        }
     }
 
     private void serve() {

@@ -10,11 +10,11 @@ import org.json.JSONObject;
 
 public final class SmsStore extends SQLiteOpenHelper {
     public SmsStore(Context context) {
-        super(context, "messages.db", null, 3);
+        super(context, "messages.db", null, 4);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE messages (_id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, received INTEGER, body TEXT, provider_id INTEGER UNIQUE, type INTEGER NOT NULL DEFAULT 1)");
+        db.execSQL("CREATE TABLE messages (_id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, received INTEGER, body TEXT, provider_id INTEGER UNIQUE, type INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'received', part_count INTEGER NOT NULL DEFAULT 1, delivered_parts INTEGER NOT NULL DEFAULT 0)");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
@@ -24,6 +24,12 @@ public final class SmsStore extends SQLiteOpenHelper {
         }
         if (oldVersion < 3) {
             db.execSQL("ALTER TABLE messages ADD COLUMN type INTEGER NOT NULL DEFAULT 1");
+        }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'received'");
+            db.execSQL("ALTER TABLE messages ADD COLUMN part_count INTEGER NOT NULL DEFAULT 1");
+            db.execSQL("ALTER TABLE messages ADD COLUMN delivered_parts INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("UPDATE messages SET status='sent' WHERE type=2");
         }
     }
 
@@ -47,19 +53,31 @@ public final class SmsStore extends SQLiteOpenHelper {
             "messages", null, values, SQLiteDatabase.CONFLICT_IGNORE);
     }
 
-    public long insertOutgoing(String recipient, long sent, String body) {
+    public long insertOutgoing(String recipient, long sent, String body, int partCount) {
         ContentValues values = new ContentValues();
         values.put("sender", recipient);
         values.put("received", sent);
         values.put("body", body);
         values.put("type", 2);
+        values.put("status", "sending");
+        values.put("part_count", partCount);
         return getWritableDatabase().insert("messages", null, values);
+    }
+
+    public void updateStatus(long id, String status) {
+        ContentValues values = new ContentValues();
+        values.put("status", status);
+        getWritableDatabase().update("messages", values, "_id=?", new String[] { String.valueOf(id) });
+    }
+
+    public void recordDelivery(long id) {
+        getWritableDatabase().execSQL("UPDATE messages SET delivered_parts=delivered_parts+1, status=CASE WHEN delivered_parts+1>=part_count THEN 'delivered' ELSE 'sent' END WHERE _id=?", new Object[] { id });
     }
 
     public JSONArray list() throws Exception {
         JSONArray result = new JSONArray();
         Cursor c = getReadableDatabase().rawQuery(
-            "SELECT _id,sender,received,body,type FROM messages ORDER BY received DESC LIMIT 1000", null);
+            "SELECT _id,sender,received,body,type,status FROM messages ORDER BY received DESC LIMIT 1000", null);
         try {
             while (c.moveToNext()) {
                 JSONObject item = new JSONObject();
@@ -68,6 +86,7 @@ public final class SmsStore extends SQLiteOpenHelper {
                 item.put("received", c.getLong(2));
                 item.put("body", c.getString(3));
                 item.put("type", c.getInt(4));
+                item.put("status", c.getString(5));
                 result.put(item);
             }
         } finally {

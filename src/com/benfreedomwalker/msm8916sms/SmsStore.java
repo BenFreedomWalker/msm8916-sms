@@ -90,7 +90,7 @@ public final class SmsStore extends SQLiteOpenHelper {
         synchronized (DATABASE_LOCK) {
         JSONArray result = new JSONArray();
         Cursor c = getReadableDatabase().rawQuery(
-            "SELECT _id,sender,received,body,type,status FROM messages ORDER BY received DESC LIMIT 1000", null);
+            "SELECT _id,sender,received,body,type,status,provider_id FROM messages ORDER BY received DESC LIMIT 1000", null);
         try {
             while (c.moveToNext()) {
                 JSONObject item = new JSONObject();
@@ -100,12 +100,32 @@ public final class SmsStore extends SQLiteOpenHelper {
                 item.put("body", c.getString(3));
                 item.put("type", c.getInt(4));
                 item.put("status", c.getString(5));
+                item.put("provider_id", c.isNull(6) ? JSONObject.NULL : c.getLong(6));
                 result.put(item);
             }
         } finally {
             c.close();
         }
         return result;
+        }
+    }
+
+    public long getProviderId(long id) {
+        synchronized (DATABASE_LOCK) {
+            Cursor c = getReadableDatabase().rawQuery("SELECT provider_id FROM messages WHERE _id=?", new String[] { String.valueOf(id) });
+            try { return c.moveToFirst() && !c.isNull(0) ? c.getLong(0) : -1; }
+            finally { c.close(); }
+        }
+    }
+
+    public void deleteLocal(long[] ids) {
+        synchronized (DATABASE_LOCK) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                for (long id : ids) db.delete("messages", "_id=?", new String[] { String.valueOf(id) });
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
         }
     }
 

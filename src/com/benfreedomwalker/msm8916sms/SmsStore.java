@@ -9,6 +9,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class SmsStore extends SQLiteOpenHelper {
+    private static final Object DATABASE_LOCK = new Object();
+
     public SmsStore(Context context) {
         super(context, "messages.db", null, 4);
     }
@@ -34,15 +36,18 @@ public final class SmsStore extends SQLiteOpenHelper {
     }
 
     public long insert(String sender, long received, String body) {
+        synchronized (DATABASE_LOCK) {
         ContentValues values = new ContentValues();
         values.put("sender", sender);
         values.put("received", received);
         values.put("body", body);
         values.put("type", 1);
         return getWritableDatabase().insert("messages", null, values);
+        }
     }
 
     public long insertProviderMessage(long providerId, String sender, long received, String body) {
+        synchronized (DATABASE_LOCK) {
         ContentValues values = new ContentValues();
         values.put("provider_id", providerId);
         values.put("sender", sender);
@@ -51,9 +56,11 @@ public final class SmsStore extends SQLiteOpenHelper {
         values.put("type", 1);
         return getWritableDatabase().insertWithOnConflict(
             "messages", null, values, SQLiteDatabase.CONFLICT_IGNORE);
+        }
     }
 
     public long insertOutgoing(String recipient, long sent, String body, int partCount) {
+        synchronized (DATABASE_LOCK) {
         ContentValues values = new ContentValues();
         values.put("sender", recipient);
         values.put("received", sent);
@@ -62,19 +69,25 @@ public final class SmsStore extends SQLiteOpenHelper {
         values.put("status", "sending");
         values.put("part_count", partCount);
         return getWritableDatabase().insert("messages", null, values);
+        }
     }
 
     public void updateStatus(long id, String status) {
+        synchronized (DATABASE_LOCK) {
         ContentValues values = new ContentValues();
         values.put("status", status);
         getWritableDatabase().update("messages", values, "_id=?", new String[] { String.valueOf(id) });
+        }
     }
 
     public void recordDelivery(long id) {
+        synchronized (DATABASE_LOCK) {
         getWritableDatabase().execSQL("UPDATE messages SET delivered_parts=delivered_parts+1, status=CASE WHEN delivered_parts+1>=part_count THEN 'delivered' ELSE 'sent' END WHERE _id=?", new Object[] { id });
+        }
     }
 
     public JSONArray list() throws Exception {
+        synchronized (DATABASE_LOCK) {
         JSONArray result = new JSONArray();
         Cursor c = getReadableDatabase().rawQuery(
             "SELECT _id,sender,received,body,type,status FROM messages ORDER BY received DESC LIMIT 1000", null);
@@ -93,5 +106,12 @@ public final class SmsStore extends SQLiteOpenHelper {
             c.close();
         }
         return result;
+        }
+    }
+
+    @Override public void close() {
+        synchronized (DATABASE_LOCK) {
+            super.close();
+        }
     }
 }

@@ -1,6 +1,7 @@
 package com.benfreedomwalker.msm8916sms;
 
 import android.app.Service;
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
@@ -161,10 +162,31 @@ public final class WebServerService extends Service {
                         throw new IllegalArgumentException("Enter a phone number and message.");
                     SmsManager manager = SmsManager.getDefault();
                     java.util.ArrayList<String> parts = manager.divideMessage(message);
-                    manager.sendMultipartTextMessage(number, null, parts, null, null);
                     SmsStore store = new SmsStore(this);
-                    try { store.insertOutgoing(number, System.currentTimeMillis(), message); }
+                    long messageId;
+                    try { messageId = store.insertOutgoing(number, System.currentTimeMillis(), message, parts.size()); }
                     finally { store.close(); }
+                    java.util.ArrayList<PendingIntent> sentIntents = new java.util.ArrayList<PendingIntent>();
+                    java.util.ArrayList<PendingIntent> deliveryIntents = new java.util.ArrayList<PendingIntent>();
+                    for (int i = 0; i < parts.size(); i++) {
+                        int request = (int)(messageId * 31 + i);
+                        Intent sent = new Intent(this, SmsStatusReceiver.class);
+                        sent.setAction(SmsStatusReceiver.ACTION_SENT);
+                        sent.putExtra("message_id", messageId);
+                        Intent delivered = new Intent(this, SmsStatusReceiver.class);
+                        delivered.setAction(SmsStatusReceiver.ACTION_DELIVERED);
+                        delivered.putExtra("message_id", messageId);
+                        sentIntents.add(PendingIntent.getBroadcast(this, request, sent, 0));
+                        deliveryIntents.add(PendingIntent.getBroadcast(this, request + 100000, delivered, 0));
+                    }
+                    try {
+                        manager.sendMultipartTextMessage(number, null, parts, sentIntents, deliveryIntents);
+                    } catch (Exception sendError) {
+                        SmsStore failedStore = new SmsStore(this);
+                        try { failedStore.updateStatus(messageId, "failed"); }
+                        finally { failedStore.close(); }
+                        throw sendError;
+                    }
                     body = new JSONObject().put("ok", true).toString();
                     Log.i(TAG, "SMS_SEND submitted to " + number);
                 } catch (Exception e) {
@@ -212,7 +234,7 @@ public final class WebServerService extends Service {
       + ".thread strong{display:block}.preview{font-size:13px;color:#667085;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:5px}"
       + "#chat{flex:1;display:flex;flex-direction:column;min-width:0}#title{padding:13px;border-bottom:1px solid #e4e8ee;font-weight:bold}"
       + "#messages{flex:1;overflow:auto;padding:14px;background:#f7f9fb}.bubble{max-width:82%;padding:10px 12px;border-radius:12px;margin:7px 0;white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;border:1px solid #e4e8ee}"
-      + ".out{margin-left:auto;background:#d9f3df;border-color:#c5e8ce}.time{display:block;font-size:11px;color:#697586;margin-top:5px;text-align:right}"
+      + ".out{margin-left:auto;background:#d9f3df;border-color:#c5e8ce}.time{display:block;font-size:11px;color:#697586;margin-top:5px;text-align:right}.delivery{font-weight:bold;margin-left:5px}"
       + "#composer{display:flex;gap:8px;padding:10px;border-top:1px solid #e4e8ee}#text{flex:1;resize:none;min-height:42px;max-height:120px}"
       + "button{background:#1769aa;color:#fff;border:0;cursor:pointer}button:disabled{opacity:.5}"
       + ".empty{padding:22px;color:#697586;text-align:center}.newrow{display:flex;gap:7px;padding:9px;border-bottom:1px solid #eee}"

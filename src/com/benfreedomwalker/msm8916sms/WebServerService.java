@@ -33,50 +33,10 @@ public final class WebServerService extends Service {
             @Override public void run() { serve(); }
         }, "WebSmsHttp");
         thread.start();
-        Thread poller = new Thread(new Runnable() {
-            @Override public void run() { pollSmsProvider(); }
-        }, "SmsProviderPoller");
-        poller.start();
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         return START_STICKY;
-    }
-
-    private void pollSmsProvider() {
-        final Uri inbox = Uri.parse("content://sms/inbox");
-        while (running) {
-            Cursor cursor = null;
-            try {
-                cursor = getContentResolver().query(inbox,
-                    new String[] { "_id", "address", "date", "body" },
-                    null, null, "date DESC");
-                int imported = 0;
-                if (cursor != null) {
-                    SmsStore store = new SmsStore(this);
-                    while (cursor.moveToNext()) {
-                        long providerId = cursor.getLong(0);
-                        String sender = cursor.isNull(1) ? "" : cursor.getString(1);
-                        long received = cursor.getLong(2);
-                        String body = cursor.isNull(3) ? "" : cursor.getString(3);
-                        if (store.insertProviderMessage(providerId, sender, received, body) != -1)
-                            imported++;
-                    }
-                    store.close();
-                    Log.i(TAG, "SMS_PROVIDER rows=" + cursor.getCount() + " imported=" + imported);
-                } else {
-                    Log.w(TAG, "SMS_PROVIDER query returned null cursor");
-                }
-            } catch (SecurityException e) {
-                Log.e(TAG, "SMS_PROVIDER permission denied; READ_SMS is required", e);
-            } catch (Exception e) {
-                Log.e(TAG, "SMS_PROVIDER query failed", e);
-            } finally {
-                if (cursor != null) cursor.close();
-            }
-            try { Thread.sleep(3000); }
-            catch (InterruptedException e) { return; }
-        }
     }
 
     private void serve() {
@@ -151,7 +111,34 @@ public final class WebServerService extends Service {
             String body;
             String type = "application/json; charset=utf-8";
             int status = 200;
-            if ("/api/messages".equals(path) && "GET".equals(method)) {
+            if ("/api/refresh".equals(path) && "POST".equals(method)) {
+                Cursor cursor = null;
+                int imported = 0;
+                try {
+                    cursor = getContentResolver().query(Uri.parse("content://sms/inbox"),
+                        new String[] { "_id", "address", "date", "body" },
+                        null, null, "date DESC");
+                    if (cursor == null) throw new Exception("SMS inbox query returned no data.");
+                    SmsStore store = new SmsStore(this);
+                    try {
+                        while (cursor.moveToNext()) {
+                            long providerId = cursor.getLong(0);
+                            String sender = cursor.isNull(1) ? "" : cursor.getString(1);
+                            long received = cursor.getLong(2);
+                            String message = cursor.isNull(3) ? "" : cursor.getString(3);
+                            if (store.insertProviderMessage(providerId, sender, received, message) != -1) imported++;
+                        }
+                    } finally { store.close(); }
+                    body = new JSONObject().put("ok", true).put("imported", imported).put("scanned", cursor.getCount()).toString();
+                    Log.i(TAG, "SMS_PROVIDER manual refresh scanned=" + cursor.getCount() + " imported=" + imported);
+                } catch (Exception e) {
+                    status = 400;
+                    body = new JSONObject().put("ok", false).put("error", e.getMessage() == null ? "Could not refresh SMS inbox" : e.getMessage()).toString();
+                    Log.e(TAG, "SMS_PROVIDER manual refresh failed", e);
+                } finally {
+                    if (cursor != null) cursor.close();
+                }
+            } else if ("/api/messages".equals(path) && "GET".equals(method)) {
                 SmsStore store = new SmsStore(this);
                 try { body = store.list().toString(); } finally { store.close(); }
             } else if ("/api/delete".equals(path) && "POST".equals(method)) {
@@ -267,7 +254,7 @@ public final class WebServerService extends Service {
       + ".empty{padding:22px;color:#697586;text-align:center}.newrow{display:flex;gap:7px;padding:9px;border-bottom:1px solid #eee}"
       + "@media(max-width:620px){#threads{width:40%;min-width:125px}.thread{padding:10px}header{padding:12px}.toolbar{padding:7px}#messages{padding:8px}}"
       + "</style></head><body><div class='app'><header><h1>SMS Messenger</h1></header>"
-      + "<div id='status' style='padding:6px 12px;color:#667085;font-size:12px'>Loading messages…</div><div class='toolbar'><input id='search' placeholder='Search messages or numbers…'><select id='sort'><option value='recent'>Latest activity</option><option value='old'>Oldest activity</option><option value='name'>Name / number</option></select></div>"
+      + "<div id='status' style='padding:6px 12px;color:#667085;font-size:12px'>Loading messages…</div><div class='toolbar'><button id='refresh' onclick='syncInbox()'>Refresh inbox</button><input id='search' placeholder='Search messages or numbers…'><select id='sort'><option value='recent'>Latest activity</option><option value='old'>Oldest activity</option><option value='name'>Name / number</option></select></div>"
       + "<div class='layout'><aside id='threads'><div class='newrow'><input id='number' placeholder='Phone number'><button onclick='startNew()'>New</button></div><div class='manage'><button onclick='selectAllThreads()'>Select all chats</button><button onclick='deleteSelectedThreads()'>Delete chats</button></div><div id='threadlist'></div></aside>"
       + "<section id='chat'><div id='title'>Choose a conversation</div><div class='manage'><button onclick='selectAllMessages()'>Select all messages</button><button onclick='deleteSelectedMessages()'>Delete selected</button><button onclick='deleteConversation()'>Delete conversation</button></div><div id='messages' class='empty'>Select a sender or start a new conversation.</div>"
       + "<form id='composer'><textarea id='text' placeholder='Write a message…' disabled></textarea><button id='send' disabled>Send</button></form></section></div></div>"
@@ -282,9 +269,10 @@ public final class WebServerService extends Service {
       + "box.className='';box.innerHTML=msgs.map(m=>'<div class=\"bubble '+(m.type===2?'out':'')+'\">'+esc(m.body)+'<span class=\"time\">'+new Date(m.received).toLocaleString()+(m.type===2?'<span class=\\\"delivery\\\">'+esc(m.status||'sending')+'</span>':'')+'</span></div>').join('')||'<div class=\"empty\">No messages in this conversation yet. Send the first one.</div>';box.scrollTop=(forceBottom||wasAtBottom)?box.scrollHeight:oldTop;}"
       + "function openThread(n){selected=n;group();renderChat(true)}function selectAllMessages(){document.querySelectorAll('.message-pick').forEach(x=>x.checked=true)}function selectedMessageIds(){return Array.prototype.slice.call(document.querySelectorAll('.message-pick:checked')).map(x=>Number(x.value))}async function deleteIds(ids){if(!ids.length)return alert('Select at least one message.');if(!confirm('Permanently delete '+ids.length+' message(s) from the modem and messenger?'))return;try{let r=await fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids})});let d=await r.json();if(!r.ok)throw Error(d.error||'Delete failed');await refresh()}catch(e){alert(e.message)}}function deleteSelectedMessages(){deleteIds(selectedMessageIds())}function deleteConversation(){if(!selected)return;deleteIds(all.filter(m=>m.sender===selected).map(m=>m.id))}function selectAllThreads(){selectedThreads=threads.map(t=>t.number);group()}function deleteSelectedThreads(){deleteIds(all.filter(m=>selectedThreads.indexOf(m.sender)!==-1).map(m=>m.id));selectedThreads=[]}function startNew(){let n=$('number').value.trim();if(!n)return;selected=n;$('number').value='';group();renderChat()}"
       + "async function refresh(){try{let r=await fetch('/api/messages',{cache:'no-store'});all=await r.json();group();if(selected)renderChat()}catch(e){$('status').textContent='Could not load messages: '+e;$('title').textContent='Connection error: '+e}}"
+      + "async function syncInbox(){let b=$('refresh');b.disabled=true;b.textContent='Refreshing…';try{let r=await fetch('/api/refresh',{method:'POST'});let d=await r.json();if(!r.ok)throw Error(d.error||'Refresh failed');await refresh();$('status').textContent='Imported '+d.imported+' new messages · scanned '+d.scanned+' inbox messages'}catch(e){$('status').textContent='Refresh failed: '+e.message}finally{b.disabled=false;b.textContent='Refresh inbox'}}"
       + "$('search').addEventListener('input',group);$('sort').addEventListener('change',group);"
       + "$('composer').addEventListener('submit',async e=>{e.preventDefault();let message=$('text').value.trim();if(!selected||!message)return;$('send').disabled=true;try{let r=await fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({number:selected,message})});let d=await r.json();if(!r.ok)throw Error(d.error||'Send failed');$('text').value='';await refresh()}catch(err){alert(err.message)}finally{$('send').disabled=!selected}});"
-      + "refresh();setInterval(refresh,3000);</script></body></html>";
+      + "refresh();</script></body></html>";
 
     @Override public void onDestroy() {
         running = false;
